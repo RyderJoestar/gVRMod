@@ -31,6 +31,12 @@ jobs:
           Copy-Item gmodbase/include/GarrysMod/Lua/* gvrmod/deps/gmod/ -Recurse -Force
           Copy-Item openxr/include/openxr/* gvrmod/deps/openxr/openxr/ -Recurse -Force
 
+      - name: Fix Windows compile error
+        shell: pwsh
+        run: |
+          $f = "gvrmod/src/lua/lua_interface.cpp"
+          (Get-Content $f -Raw) -creplace '\bGLuint\b', 'unsigned int' | Set-Content $f -NoNewline
+
       - name: Build module
         shell: pwsh
         run: |
