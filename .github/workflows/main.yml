@@ -31,19 +31,34 @@ jobs:
           Copy-Item gmodbase/include/GarrysMod/Lua/* gvrmod/deps/gmod/ -Recurse -Force
           Copy-Item openxr/include/openxr/* gvrmod/deps/openxr/openxr/ -Recurse -Force
 
-      - name: Fix Windows compile error
-        shell: pwsh
+      - name: Patch source for Windows
+        shell: python
         run: |
-          $f = "gvrmod/src/lua/lua_interface.cpp"
-          (Get-Content $f -Raw) -creplace '\bGLuint\b', 'unsigned int' | Set-Content $f -NoNewline
+          def patch(path, old, new):
+              text = open(path, encoding="utf-8").read()
+              assert text.count(old) == 1, "patch target not found: " + old
+              open(path, "w", encoding="utf-8").write(text.replace(old, new))
 
-      - name: Fix black screen in headset
-        shell: pwsh
-        run: |
-          $f = "gvrmod/src/rendering/openxr/xr_render_d3d.cpp"
-          $old = "int64_t chosen = ChooseD3D11SwapchainFormat();"
-          $new = @'
-          int64_t chosen = ChooseD3D11SwapchainFormat();
+          # 1. GLuint is undeclared on Windows
+          lua = "gvrmod/src/lua/lua_interface.cpp"
+          text = open(lua, encoding="utf-8").read()
+          open(lua, "w", encoding="utf-8").write(text.replace("GLuint", "unsigned int"))
+
+          r = "gvrmod/src/rendering/openxr/xr_render_d3d.cpp"
+
+          # 2. Eye swapchain has the same size as one half of the game image
+          patch(r, "g_xrSwapchainHeight = g_xrRecommendedHeight;", """g_xrSwapchainHeight = g_xrRecommendedHeight;
+              if (g_d3d11SharedTexture) {
+                  D3D11_TEXTURE2D_DESC td{};
+                  g_d3d11SharedTexture->GetDesc(&td);
+                  if (td.Width >= 32 && td.Height >= 16) {
+                      g_xrSwapchainWidth = td.Width / 2;
+                      g_xrSwapchainHeight = td.Height;
+                  }
+              }""")
+
+          # 3. Colour format must match the game image (black screen)
+          patch(r, "int64_t chosen = ChooseD3D11SwapchainFormat();", """int64_t chosen = ChooseD3D11SwapchainFormat();
               if (g_d3d11SharedTexture) {
                   D3D11_TEXTURE2D_DESC sd{};
                   g_d3d11SharedTexture->GetDesc(&sd);
@@ -59,11 +74,30 @@ jobs:
                           for (int64_t v : list) if (v == want) chosen = v;
                   }
                   VRMOD_LOG_INFO("Source format %u, swapchain format %u", (unsigned)sd.Format, (unsigned)chosen);
-              }
-          '@
-          $text = Get-Content $f -Raw
-          if (-not $text.Contains($old)) { throw "Patch target not found" }
-          $text.Replace($old, $new) | Set-Content $f -NoNewline
+              }""")
+
+          # 4. Take the whole eye half (the game paints a centred picture)
+          patch(r, "int srcX0 = (int)(u0 * srcW);", """const bool mono = textureBounds[6] > 0.001f && textureBounds[4] < 0.25f;
+                  u0 = (eye == 0 || mono) ? 0.0f : 0.5f;
+                  u1 = u0 + 0.5f;
+                  v0 = 0.0f;
+                  v1 = 1.0f;
+
+                  int srcX0 = (int)(u0 * srcW);""")
+
+          # 5. Tell the headset the same centred field of view and facing the game used
+          patch(r, "projViews[eye].fov = g_views[eye].fov;", """projViews[eye].pose.orientation = g_views[0].pose.orientation;
+                  {
+                      const XrFovf& f = g_views[eye].fov;
+                      const float hx = atanf(0.5f * (tanf(f.angleRight) - tanf(f.angleLeft)));
+                      const float hy = atanf(0.5f * (tanf(f.angleUp) - tanf(f.angleDown)));
+                      projViews[eye].fov = {-hx, hx, hy, -hy};
+                  }""")
+
+          # 6. Show only the copied pixels, stretched over the whole field
+          patch(r, "(int32_t)g_xrSwapchainWidth, (int32_t)g_xrSwapchainHeight\n",
+                "(int32_t)(boxW < g_xrSwapchainWidth ? boxW : g_xrSwapchainWidth),\n            (int32_t)(boxH < g_xrSwapchainHeight ? boxH : g_xrSwapchainHeight)\n")
+          print("patched")
 
       - name: Build module
         shell: pwsh
