@@ -1,0 +1,65 @@
+name: gVRMod Windows build
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Abyss-c0re/gVRMod
+          ref: 6c0b9e5f4ab1ee9e70ba494b5fe5a0eb822f0002
+          submodules: recursive
+          path: gvrmod
+
+      - uses: actions/checkout@v4
+        with:
+          repository: Facepunch/gmod-module-base
+          ref: 15bf18f369a41ac3d4eba29ee0679f386ec628b7
+          path: gmodbase
+
+      - uses: actions/checkout@v4
+        with:
+          repository: KhronosGroup/OpenXR-SDK
+          ref: release-1.1.60
+          path: openxr
+
+      - name: Copy headers
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force gvrmod/deps/gmod, gvrmod/deps/openxr/openxr | Out-Null
+          Copy-Item gmodbase/include/GarrysMod/Lua/* gvrmod/deps/gmod/ -Recurse -Force
+          Copy-Item openxr/include/openxr/* gvrmod/deps/openxr/openxr/ -Recurse -Force
+
+      - name: Build module
+        shell: pwsh
+        run: |
+          cmake -S gvrmod -B build -A x64
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build --config Release --target vrmod_release
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Build OpenXR loader
+        shell: pwsh
+        run: |
+          cmake -S openxr -B build-xr -A x64 -DDYNAMIC_LOADER=ON
+          if ($LASTEXITCODE) { exit 1 }
+          cmake --build build-xr --config Release --target openxr_loader
+          if ($LASTEXITCODE) { exit 1 }
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $bin = "out/garrysmod/lua/bin"
+          $addon = "out/garrysmod/addons/vrmod-x64"
+          New-Item -ItemType Directory -Force $bin, $addon | Out-Null
+          $mod = Get-ChildItem gvrmod/install, build -Recurse -Filter gmcl_vrmod_xr_win64.dll | Select-Object -First 1
+          $xr = Get-ChildItem build-xr -Recurse -Filter openxr_loader.dll | Select-Object -First 1
+          if (-not $mod -or -not $xr) { throw "DLL not found" }
+          Copy-Item $mod.FullName, $xr.FullName $bin
+          Copy-Item gvrmod/addon/vrmod-x64/* $addon -Recurse -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gVRMod-win64
+          path: out
