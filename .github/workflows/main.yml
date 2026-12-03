@@ -37,6 +37,34 @@ jobs:
           $f = "gvrmod/src/lua/lua_interface.cpp"
           (Get-Content $f -Raw) -creplace '\bGLuint\b', 'unsigned int' | Set-Content $f -NoNewline
 
+      - name: Fix black screen in headset
+        shell: pwsh
+        run: |
+          $f = "gvrmod/src/rendering/openxr/xr_render_d3d.cpp"
+          $old = "int64_t chosen = ChooseD3D11SwapchainFormat();"
+          $new = @'
+          int64_t chosen = ChooseD3D11SwapchainFormat();
+              if (g_d3d11SharedTexture) {
+                  D3D11_TEXTURE2D_DESC sd{};
+                  g_d3d11SharedTexture->GetDesc(&sd);
+                  int64_t want = 0;
+                  if (sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || sd.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+                      want = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+                  else if (sd.Format == DXGI_FORMAT_B8G8R8X8_UNORM)
+                      want = DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
+                  uint32_t n = 0;
+                  if (want && g_xrEnumerateSwapchainFormats(g_xrSession, 0, &n, nullptr) == XR_SUCCESS && n) {
+                      std::vector<int64_t> list(n);
+                      if (g_xrEnumerateSwapchainFormats(g_xrSession, n, &n, list.data()) == XR_SUCCESS)
+                          for (int64_t v : list) if (v == want) chosen = v;
+                  }
+                  VRMOD_LOG_INFO("Source format %u, swapchain format %u", (unsigned)sd.Format, (unsigned)chosen);
+              }
+          '@
+          $text = Get-Content $f -Raw
+          if (-not $text.Contains($old)) { throw "Patch target not found" }
+          $text.Replace($old, $new) | Set-Content $f -NoNewline
+
       - name: Build module
         shell: pwsh
         run: |
